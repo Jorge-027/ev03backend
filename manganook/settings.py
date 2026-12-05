@@ -1,6 +1,11 @@
+import hashlib
 import os
+import re
+import sys
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -21,6 +26,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "rest_framework",
     "catalog.apps.CatalogConfig",
 ]
 
@@ -55,15 +61,70 @@ TEMPLATES = [
 WSGI_APPLICATION = "manganook.wsgi.application"
 ASGI_APPLICATION = "manganook.asgi.application"
 
-database_name = Path(os.getenv("DB_NAME", str(BASE_DIR / "db.sqlite3")))
-if not database_name.is_absolute():
-    database_name = BASE_DIR / database_name
-
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": database_name,
+use_sqlite_for_tests = (
+    "test" in sys.argv and os.getenv("USE_SQLITE_FOR_TESTS") == "1"
+)
+database_url = os.getenv("DATABASE_URL")
+if use_sqlite_for_tests:
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": ":memory:",
+        }
     }
+elif database_url:
+    database_url = re.sub(
+        r"(?<=://)([^/@?#]*)",
+        lambda match: match.group(1).replace("[", "%5B").replace("]", "%5D"),
+        database_url,
+        count=1,
+    )
+    try:
+        parsed_database_url = urlparse(database_url)
+    except ValueError as error:
+        raise ImproperlyConfigured(
+            "DATABASE_URL no es válido. Codifica caracteres reservados del usuario "
+            "o contraseña, por ejemplo [ y ] como %5B y %5D."
+        ) from error
+    if parsed_database_url.scheme not in {"postgres", "postgresql"}:
+        raise ValueError("DATABASE_URL debe usar el esquema postgres o postgresql.")
+
+    database_options = {
+        key: values[-1]
+        for key, values in parse_qs(parsed_database_url.query).items()
+        if key in {"sslmode", "options"}
+    }
+    database_options.setdefault("sslmode", os.getenv("DB_SSLMODE", "require"))
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": unquote(parsed_database_url.path.lstrip("/")),
+            "USER": unquote(parsed_database_url.username or ""),
+            "PASSWORD": unquote(parsed_database_url.password or ""),
+            "HOST": parsed_database_url.hostname or "",
+            "PORT": parsed_database_url.port or "",
+            "CONN_MAX_AGE": 0,
+            "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": database_options,
+        }
+    }
+else:
+    raise ImproperlyConfigured(
+        "Configura DATABASE_URL con el URI PostgreSQL de Supabase."
+    )
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
+}
+SIMPLE_JWT = {
+    "SIGNING_KEY": os.getenv("JWT_SIGNING_KEY")
+    or hashlib.sha256(f"{SECRET_KEY}:manganook.jwt".encode()).hexdigest(),
 }
 
 AUTH_PASSWORD_VALIDATORS = [

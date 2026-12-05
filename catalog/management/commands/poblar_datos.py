@@ -1,7 +1,8 @@
 import os
 
 from django.contrib.auth import get_user_model
-from django.core.management.base import BaseCommand
+from django.contrib.auth.models import Group, Permission
+from django.core.management.base import BaseCommand, CommandError
 from django.utils.text import slugify
 
 from catalog.models import Genre
@@ -40,6 +41,24 @@ class Command(BaseCommand):
             is_staff=False,
             is_superuser=False,
         )
+        reader_group, _ = Group.objects.get_or_create(
+            name="Catálogo - Solo lectura"
+        )
+        reader_permissions = Permission.objects.filter(
+            content_type__app_label="catalog",
+            codename__in=("view_genre", "view_manga"),
+        )
+        if reader_permissions.count() != 2:
+            raise CommandError(
+                "No se encontraron los permisos de lectura; ejecuta migrate primero."
+            )
+        reader_group.permissions.set(reader_permissions)
+        reader = user_model.objects.get(username="usuario")
+        reader.groups.set((reader_group,))
+        reader.user_permissions.clear()
+        reader.is_staff = False
+        reader.is_superuser = False
+        reader.save(update_fields=("is_staff", "is_superuser"))
         self.stdout.write(
             self.style.SUCCESS(
                 "Datos listos: 4 géneros, usuarios admin/usuario y 0 mangas de ejemplo."

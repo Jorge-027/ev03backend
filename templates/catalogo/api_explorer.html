@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Explorador API | Manga's Bizarre Buying{% endblock %}
+{% block content %}
+  <h1>Explorador de la API</h1>
+  <p class="muted">Ingresa con tu cuenta para solicitar un token JWT y consultar el catálogo.</p>
+  <form id="login-form" class="form-card panel">
+    <label for="username">Usuario</label>
+    <input id="username" name="username" autocomplete="username" required>
+    <label for="password">Contraseña</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    <button type="submit">Ingresar y consultar mangas</button>
+  </form>
+  <p id="api-status" role="status" aria-live="polite"></p>
+  <div id="manga-results" class="table-wrap"></div>
+  <script>
+    const loginForm = document.getElementById("login-form");
+    const statusMessage = document.getElementById("api-status");
+    const mangaResults = document.getElementById("manga-results");
+
+    loginForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      statusMessage.textContent = "Autenticando…";
+      mangaResults.replaceChildren();
+
+      try {
+        const tokenResponse = await fetch("{% url 'token_obtain_pair' %}", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: loginForm.elements.username.value,
+            password: loginForm.elements.password.value
+          })
+        });
+        const tokens = await tokenResponse.json();
+        if (!tokenResponse.ok) {
+          throw new Error(tokens.detail || "No fue posible iniciar sesión.");
+        }
+
+        const mangaResponse = await fetch("{% url 'api:manga-list' %}", {
+          headers: { Authorization: `Bearer ${tokens.access}` }
+        });
+        const mangas = await mangaResponse.json();
+        if (!mangaResponse.ok) {
+          throw new Error(mangas.detail || "No fue posible consultar los mangas.");
+        }
+
+        const rows = mangas.map((manga) =>
+          `<tr><td>${escapeHtml(manga.title)}</td><td>${escapeHtml(manga.author || "—")}</td><td>${escapeHtml(manga.code)}</td><td>$${escapeHtml(manga.price)}</td><td>${escapeHtml(manga.stock)}</td></tr>`
+        ).join("");
+        mangaResults.innerHTML = rows
+          ? `<table><thead><tr><th>Título</th><th>Autor</th><th>Código</th><th>Precio</th><th>Stock</th></tr></thead><tbody>${rows}</tbody></table>`
+          : "<p>La API respondió correctamente; aún no hay mangas registrados.</p>";
+        statusMessage.textContent = `Consulta GET completada (${mangas.length} mangas).`;
+      } catch (error) {
+        statusMessage.textContent = error.message;
+      }
+    });
+
+    function escapeHtml(value) {
+      const element = document.createElement("span");
+      element.textContent = String(value);
+      return element.innerHTML;
+    }
+  </script>
+{% endblock %}

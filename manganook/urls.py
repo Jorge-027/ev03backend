@@ -3,6 +3,10 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.contrib.auth import views as auth_views
 from django.urls import include, path
+from rest_framework_simplejwt.views import (
+    TokenObtainPairView,
+    TokenRefreshView,
+)
 
 from catalog import views as catalog_views
 
@@ -18,6 +22,9 @@ urlpatterns = [
     path("cuenta/", include("django.contrib.auth.urls")),
     path("carrito/", include("catalog.cart_urls")),
     path("backoffice/", include("catalog.backoffice_urls")),
+    path("api/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
+    path("api/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
+    path("api/", include("catalog.api_urls")),
     path("", include("catalog.urls")),
 ]
 

@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from django.contrib import admin
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
 from django.test import Client
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
@@ -11,6 +12,7 @@ from django.db.models.deletion import ProtectedError
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
+from rest_framework.test import APIClient
 
 from .admin import GenreAdmin, MangaAdmin
 from .formatting import format_clp
@@ -28,6 +30,123 @@ class StoreTestCase(TestCase):
             price=Decimal("12.50"),
             stock=3,
         )
+
+
+class MangaApiTests(StoreTestCase):
+    def setUp(self):
+        super().setUp()
+        self.api_client = APIClient()
+
+    def test_api_requires_jwt_and_reader_group_cannot_write(self):
+        endpoint = reverse("api:manga-list")
+        self.assertEqual(self.api_client.get(endpoint).status_code, 401)
+
+        reader = get_user_model().objects.create_user(
+            username="api-reader",
+            password="ReaderPass!12345",
+        )
+        read_permission = Permission.objects.get(
+            content_type__app_label="catalog",
+            codename="view_manga",
+        )
+        reader_group = Group.objects.create(name="API lectores")
+        reader_group.permissions.add(read_permission)
+        reader.groups.add(reader_group)
+
+        token_response = self.api_client.post(
+            reverse("token_obtain_pair"),
+            {"username": reader.username, "password": "ReaderPass!12345"},
+            format="json",
+        )
+        self.assertEqual(token_response.status_code, 200)
+        self.api_client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {token_response.data['access']}"
+        )
+        self.assertEqual(self.api_client.get(endpoint).status_code, 200)
+        self.assertEqual(
+            self.api_client.post(
+                endpoint,
+                {
+                    "genre": self.genre.pk,
+                    "title": "Sin permiso",
+                    "code": "DENIED-001",
+                    "price": "1.00",
+                    "stock": 1,
+                },
+                format="json",
+            ).status_code,
+            403,
+        )
+
+    def test_superuser_can_create_read_update_and_delete_manga(self):
+        user = get_user_model().objects.create_superuser(
+            username="api-admin",
+            password="AdminPass!12345",
+        )
+        token_response = self.api_client.post(
+            reverse("token_obtain_pair"),
+            {"username": user.username, "password": "AdminPass!12345"},
+            format="json",
+        )
+        self.assertEqual(token_response.status_code, 200)
+        self.api_client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {token_response.data['access']}"
+        )
+
+        endpoint = reverse("api:manga-list")
+        create_response = self.api_client.post(
+            endpoint,
+            {
+                "genre": self.genre.pk,
+                "title": "Manga desde API",
+                "code": "API-001",
+                "price": "14.50",
+                "stock": 4,
+                "status": Manga.Status.AVAILABLE,
+            },
+            format="json",
+        )
+        self.assertEqual(create_response.status_code, 201)
+        manga_id = create_response.data["id"]
+        detail_endpoint = reverse("api:manga-detail", args=(manga_id,))
+        self.assertEqual(self.api_client.get(detail_endpoint).status_code, 200)
+
+        patch_response = self.api_client.patch(
+            detail_endpoint,
+            {"price": "15.00"},
+            format="json",
+        )
+        self.assertEqual(patch_response.status_code, 200)
+        self.assertEqual(patch_response.data["price"], "15.00")
+
+        update_response = self.api_client.put(
+            detail_endpoint,
+            {
+                "genre": self.genre.pk,
+                "title": "Manga actualizado",
+                "author": "Autor API",
+                "code": "API-001",
+                "description": "Edición actualizada",
+                "price": "16.00",
+                "stock": 3,
+                "status": Manga.Status.AVAILABLE,
+                "is_active": True,
+            },
+            format="json",
+        )
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual(update_response.data["title"], "Manga actualizado")
+
+        delete_response = self.api_client.delete(detail_endpoint)
+        self.assertEqual(delete_response.status_code, 204)
+        self.assertEqual(self.api_client.get(detail_endpoint).status_code, 404)
+
+    def test_api_explorer_page_is_available(self):
+        response = self.client.get(reverse("api:explorador"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Ingresar y consultar mangas")
+        self.assertContains(response, "Consulta GET completada")
 
 
 class SpanishRouteNameTests(TestCase):
@@ -449,3 +568,10 @@ class PopulateDataCommandTests(TestCase):
         users = get_user_model().objects
         self.assertTrue(users.get(username="admin").is_superuser)
         self.assertFalse(users.get(username="usuario").is_staff)
+        reader = users.get(username="usuario")
+        self.assertEqual(
+            list(reader.groups.values_list("name", flat=True)),
+            ["Catálogo - Solo lectura"],
+        )
+        self.assertTrue(reader.has_perm("catalog.view_manga"))
+        self.assertFalse(reader.has_perm("catalog.add_manga"))

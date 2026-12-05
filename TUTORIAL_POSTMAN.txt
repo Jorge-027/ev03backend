@@ -1,0 +1,206 @@
+TUTORIAL DE POSTMAN - API Manga's Bizarre Buying
+================================================
+
+Este tutorial muestra como iniciar sesion con JWT y probar el CRUD de mangas.
+La API usa la base de datos configurada en DATABASE_URL (Supabase PostgreSQL).
+No compartas tu contrasena, el contenido de DATABASE_URL ni los tokens JWT.
+
+1. PREPARAR EL PROYECTO
+-----------------------
+
+Abre PowerShell en la carpeta del proyecto y activa el entorno virtual:
+
+    .\.venv\Scripts\Activate.ps1
+
+Si todavia no se aplicaron las migraciones, ejecuta:
+
+    python manage.py migrate
+    python manage.py poblar_datos
+
+El segundo comando crea los generos iniciales, el usuario admin y el usuario
+lector. Inicia el servidor:
+
+    python manage.py runserver
+
+Deja esa terminal abierta. La direccion local de la API es:
+
+    http://127.0.0.1:8000
+
+Si migrate informa que se alcanzo el limite del pooler de Supabase, cierra
+servidores Django duplicados con Ctrl+C y vuelve a intentar. DATABASE_URL debe
+usar el URI de Session pooler entregado por Supabase, no el host directo.
+
+2. OBTENER LOS ID DE GENERO
+---------------------------
+
+El campo genre de la API es la clave numerica del genero, no su nombre ni slug.
+En otra terminal, desde la carpeta del proyecto, ejecuta:
+
+    python manage.py shell -c "from catalog.models import Genre; print(list(Genre.objects.values_list('id','name')))"
+
+Anota el numero del genero que usaras en la creacion. Si la lista esta vacia,
+ejecuta primero python manage.py poblar_datos.
+
+3. OBTENER EL TOKEN JWT
+----------------------
+
+En Postman crea una solicitud nueva:
+
+    Metodo: POST
+    URL:    http://127.0.0.1:8000/api/token/
+
+Abre Body, selecciona raw y luego JSON. Envia:
+
+    {
+      "username": "admin",
+      "password": "TU_CONTRASENA_DE_ADMIN"
+    }
+
+Pulsa Send. La respuesta correcta es HTTP 200 OK y contiene access y refresh.
+Usa access para las solicitudes de la API; no uses refresh como Bearer token.
+La contrasena es la que se configuro al crear el usuario. No la pegues en este
+archivo ni la compartas.
+
+4. CONSULTAR LA LISTA (GET)
+---------------------------
+
+    Metodo: GET
+    URL:    http://127.0.0.1:8000/api/mangas/
+
+En la pestana Authorization:
+
+    Type: Bearer Token
+    Token: pega el valor access de la respuesta anterior
+
+Pulsa Send. HTTP 200 OK y una lista JSON indican que la consulta funciona.
+Una respuesta [] es correcta: significa que aun no hay mangas. En una solicitud
+GET no hace falta enviar un Body; el Body no crea registros.
+
+5. CREAR UN MANGA (POST)
+------------------------
+
+    Metodo: POST
+    URL:    http://127.0.0.1:8000/api/mangas/
+
+Configura Authorization como Bearer Token con el access del usuario admin.
+En Body > raw > JSON, envia el siguiente ejemplo, reemplazando 1 por el ID
+numerico del genero encontrado en el paso 2:
+
+    {
+      "genre": 1,
+      "title": "Manga de prueba API",
+      "code": "API-TEST-001",
+      "price": "10.00",
+      "stock": 2,
+      "status": "available"
+    }
+
+HTTP 201 Created confirma que se creo. Guarda el id que viene en la respuesta.
+El codigo code debe ser unico; usa otro si API-TEST-001 ya existe.
+
+6. LEER, ACTUALIZAR Y BORRAR EL REGISTRO
+----------------------------------------
+
+Reemplaza ID por el id que devolvio el POST.
+
+Leer un manga:
+
+    GET http://127.0.0.1:8000/api/mangas/ID/
+
+Actualizar solo el precio con PATCH:
+
+    PATCH http://127.0.0.1:8000/api/mangas/ID/
+
+En Body > raw > JSON:
+
+    {
+      "price": "12.00"
+    }
+
+PATCH cambia solamente los campos enviados. PUT reemplaza los datos editables
+del registro, por lo que requiere enviar todos los campos obligatorios.
+
+Borrar el manga de prueba:
+
+    DELETE http://127.0.0.1:8000/api/mangas/ID/
+
+DELETE responde HTTP 204 No Content. Al repetir el GET de ese ID, debe
+responder HTTP 404 Not Found.
+
+7. PROBAR EL USUARIO LECTOR
+---------------------------
+
+En POST http://127.0.0.1:8000/api/token/, inicia sesion como usuario y usa su
+access como Bearer Token:
+
+    GET    /api/mangas/       debe permitir la lectura (200 OK)
+    POST   /api/mangas/       debe rechazar cambios (403 Forbidden)
+    PATCH  /api/mangas/ID/    debe rechazar cambios (403 Forbidden)
+    DELETE /api/mangas/ID/    debe rechazar cambios (403 Forbidden)
+
+8. CODIGOS DE RESPUESTA HABITUALES
+----------------------------------
+
+200 OK: la lectura o actualizacion se completo.
+201 Created: el registro fue creado.
+204 No Content: el registro fue borrado.
+400 Bad Request: revisa el JSON, el ID de genero, el precio y el codigo unico.
+401 Unauthorized: falta el access, expiro o no es valido. Obtiene otro token.
+403 Forbidden: el usuario inicio sesion, pero no tiene permiso para esa accion.
+404 Not Found: no existe el ID solicitado.
+
+Para renovar el access antes de volver a iniciar sesion:
+
+    Metodo: POST
+    URL:    http://127.0.0.1:8000/api/token/refresh/
+
+Body > raw > JSON:
+
+    {
+      "refresh": "TU_REFRESH_TOKEN"
+    }
+
+Usa el nuevo access que devuelve la respuesta como Bearer Token.
+
+DONDE QUEDO CADA CAMBIO
+=======================
+
+manganook/settings.py
+    Activa Django REST Framework, la autenticacion JWT y permisos autenticados.
+    Configura PostgreSQL mediante DATABASE_URL para Supabase; la aplicacion no
+    arranca con SQLite en el uso normal. CONN_MAX_AGE=0 cierra la conexion
+    despues de cada peticion para no retener conexiones del Session pooler.
+
+manganook/urls.py
+    Registra /api/token/, /api/token/refresh/ y las rutas /api/ de la aplicacion.
+
+catalog/serializers.py
+    Define MangaSerializer: convierte el modelo Manga a JSON y valida entradas.
+
+catalog/api_views.py
+    Define MangaViewSet con las operaciones GET, POST, PUT, PATCH y DELETE.
+    Requiere JWT y permisos Django por modelo.
+
+catalog/api_urls.py
+    Conecta MangaViewSet con las rutas /api/mangas/ y /api/mangas/<id>/.
+    Tambien define /api/explorador/.
+
+catalog/management/commands/poblar_datos.py
+    Prepara generos, el administrador y el usuario lector, y asigna al lector
+    el grupo Catálogo - Solo lectura.
+
+templates/catalogo/api_explorer.html
+    Interfaz de ejemplo: inicia sesion, obtiene un JWT y consume GET de mangas.
+
+templates/base.html
+    Agrega el enlace API a la navegacion del sitio.
+
+catalog/tests.py
+    Comprueba autenticacion, permisos, CRUD y la pagina del explorador.
+
+requirements.txt
+    Incluye Django REST Framework, SimpleJWT y el adaptador PostgreSQL psycopg.
+
+El panel /admin/, el idioma espanol y su personalizacion ya existian antes;
+se conservaron. Las credenciales y DATABASE_URL permanecen en .env; no copies
+esos valores en Postman Collections compartidas o capturas de pantalla.
